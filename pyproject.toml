@@ -1,0 +1,9 @@
+[project]
+name = "retailer-service"
+version = "1.0.0"
+description = "Retailer portal backend: auth, supplier connections, carts, orders and invoices for the WinUI Retailer Portal."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
