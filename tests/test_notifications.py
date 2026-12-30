@@ -19,7 +19,7 @@ from retailer_service.common.clock import as_utc, to_utc_iso
 from retailer_service.extensions.database import db
 from retailer_service.notifications import service
 from tests.conftest import REGISTRATION, ROOT, TEST_DATABASE_URL, fill_cart, place_order
-from tests.supplier_standin import _now, invoices, orders
+from tests.supplier_standin import _now, invoices, ledger_accounts, orders
 
 NOTIFICATIONS = "/api/notifications"
 READ = "/api/notifications/read"
@@ -61,6 +61,76 @@ def rejected_orders(supplier, shop, retailer_id, count, *, start=datetime(2026, 
 
 
 # -- the list --------------------------------------------------------------------------------------
+
+
+def _remind(supplier, account, days):
+    with supplier.engine.begin() as conn:
+        conn.execute(ledger_accounts.update().where(ledger_accounts.c.id == account).values(
+            payment_reminder_days=days, payment_reminder_since=_now() if days else None,
+        ))
+
+
+def test_payment_due_is_scoped_stable_readable_and_clearable(shop, supplier, retailer, make_retailer, connect):
+    account = supplier.ledger_account(shop.supplier_id, retailer.id)
+    other = make_retailer("other@shop.example")
+    connect(other, shop.supplier_id)
+    day = _now().date() - timedelta(days=70)
+    supplier.record(account, "OpeningBalance", 1800, day)
+    supplier.record(account, "Payment", 200, day + timedelta(days=5))
+    supplier.record(account, "Payment", 100, day + timedelta(days=69), voided=True)
+    assert not _feed(retailer)["items"]
+    _remind(supplier, account, 90)
+    assert not _feed(retailer)["items"]
+    _remind(supplier, account, 60)
+    assert not _feed(other)["items"]
+    response = _feed(retailer)
+    [item] = response["items"]
+    assert response["unreadCount"] == 1
+    assert item["kind"] == "payment_due"
+    assert item["title"] == "Payment due to ABC Beverages"
+    assert "₹1,600.00" in item["message"]
+    assert (day + timedelta(days=65)).strftime("%d %b %Y") in item["message"]
+    assert _feed(retailer) == response
+    _read(retailer, item["createdAt"])
+    assert _feed(retailer) == {"items": [item], "unreadCount": 0}
+    _clear(retailer, item["createdAt"])
+    assert _feed(retailer) == {"items": [], "unreadCount": 0}
+
+
+def test_first_debit_partial_payment_settlement_and_new_balance(shop, supplier, retailer):
+    account = supplier.ledger_account(shop.supplier_id, retailer.id)
+    _remind(supplier, account, 30)
+    assert not _feed(retailer)["items"]
+    day = _now().date() - timedelta(days=90)
+    supplier.record(account, "OfflineOrder", 250, day)
+    [first] = _feed(retailer)["items"]
+    _remind(supplier, account, 0)
+    assert not _feed(retailer)["items"]
+    _remind(supplier, account, 30)
+    supplier.record(account, "Payment", 50, day + timedelta(days=45))
+    [partial] = _feed(retailer)["items"]
+    assert partial["id"] != first["id"]
+    assert "₹200.00" in partial["message"]
+    supplier.record(account, "Payment", 200, day + timedelta(days=46))
+    assert not _feed(retailer)["items"]
+    supplier.record(account, "OfflineOrder", 10, _now().date())
+    assert not _feed(retailer)["items"]
+
+
+def test_reminder_starts_on_due_business_day_and_resets_after_payment(app, shop, supplier, retailer, monkeypatch):
+    account = supplier.ledger_account(shop.supplier_id, retailer.id)
+    _remind(supplier, account, 30)
+    zone = app.config["BUSINESS_TIMEZONE"]
+    start = datetime.now(zone).date()
+    supplier.record(account, "OpeningBalance", 100, start)
+    due = datetime.combine(start + timedelta(days=30), datetime.min.time(), tzinfo=zone).astimezone(UTC)
+    monkeypatch.setattr(service, "utcnow", lambda: due - timedelta(seconds=1))
+    assert not _feed(retailer)["items"]
+    monkeypatch.setattr(service, "utcnow", lambda: due)
+    [item] = _feed(retailer)["items"]
+    assert item["createdAt"] == to_utc_iso(due)
+    supplier.record(account, "Payment", 10, start + timedelta(days=29))
+    assert not _feed(retailer)["items"]
 
 
 def test_a_new_account_has_none(retailer):

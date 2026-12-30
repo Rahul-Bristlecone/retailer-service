@@ -2,6 +2,7 @@
 Notifications: the app's Notifications page, and the Windows notifications the app shows while it is open.
 
 The retailer's are read from the supplier tables this service already reads, so nothing is stored for them:
+- payment_due: an outstanding balance past the supplier-selected interval (reminders.py).
 - invoice_received: each invoice a supplier sent the retailer, the ones its Invoices list shows (this retailer, not a
   draft or a cancelled one), less an offline retailer's (ledger_account_id: an order placed before onboarding, whose
   invoice arrives settled). Dated by invoice_date, which the supplier sets when it sends the invoice.
@@ -32,8 +33,9 @@ from retailer_service.auth.models import Retailer
 from retailer_service.common.clock import as_utc, supplier_timestamp, utcnow
 from retailer_service.common.money import rupees
 from retailer_service.extensions.database import db
+from retailer_service.notifications.reminders import payment_reminders
 from retailer_service.statuses import SupplierInvoiceStatus, SupplierOrderStatus
-from retailer_service.supplier_tables import invoices, orders, supplier_directory, supplier_notifications
+from retailer_service.supplier_tables import invoices, orders, payment_terms, supplier_directory, supplier_notifications
 
 # The newest this many are listed; unreadCount counts them all.
 MAX_ITEMS = 50
@@ -142,14 +144,30 @@ def cleared_marker(retailer: Retailer) -> datetime | None:
 def feed(retailer: Retailer) -> dict:
     """GET /api/notifications: {items, unreadCount}. items: the newest MAX_ITEMS newer than the cleared marker, newest
     first; unreadCount: all those newer than the read marker (which is never before the cleared marker once anything
-    was cleared). Two statements, however many there are."""
+    was cleared). Merge current payment reminders before applying the overall limit."""
     newest = _feed(retailer.id, newest=MAX_ITEMS, cleared=cleared_marker(retailer))
     items = db.session.execute(
         select(newest).order_by(newest.c.at.desc(), newest.c.kind, newest.c.subject_id.desc()).limit(MAX_ITEMS)
     ).all()
     rows = _feed(retailer.id)
-    unread = db.session.scalar(select(func.count()).select_from(rows).where(rows.c.at > read_marker(retailer)))
-    return {"items": [_item(row) for row in items], "unreadCount": unread or 0}
+    # Check for opt-in alongside the unread count. Most accounts need no ledger query at all.
+    enabled = select(payment_terms.c.supplier_id).where(payment_terms.c.retailer_id == retailer.id).exists()
+    unread, has_reminders = db.session.execute(
+        select(func.count(), enabled).select_from(rows).where(rows.c.at > read_marker(retailer))
+    ).one()
+    notifications = [_item(row) for row in items]
+    if not has_reminders:
+        return {"items": notifications, "unreadCount": unread}
+    cleared = cleared_marker(retailer)
+    read = read_marker(retailer)
+    for reminder in payment_reminders(retailer.id, utcnow()):
+        if cleared is not None and reminder["createdAt"] <= cleared:
+            continue
+        notifications.append(reminder)
+        if reminder["createdAt"] > read:
+            unread += 1
+    notifications.sort(key=lambda item: item["createdAt"], reverse=True)
+    return {"items": notifications[:MAX_ITEMS], "unreadCount": unread or 0}
 
 
 def _item(row) -> dict:

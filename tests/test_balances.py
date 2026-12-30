@@ -206,3 +206,36 @@ def test_a_statement_is_only_for_a_connected_supplier(shop, supplier, retailer, 
 def test_balances_need_a_signed_in_retailer(client):
     assert client.get("/api/balances").status_code == 401
     assert client.get("/api/balances/1").status_code == 401
+    assert client.get("/api/balances/1/upi").status_code == 401
+
+
+def test_upi_requires_connection_and_never_posts_a_payment(app, shop, supplier, retailer, connect, monkeypatch):
+    import base64
+    import qrcode
+
+    make = qrcode.make
+    links = []
+
+    def capture(link, **kwargs):
+        links.append(link)
+        return make(link, **kwargs)
+
+    monkeypatch.setattr(qrcode, "make", capture)
+    payee = supplier.add_supplier("XYZ789", "XYZ Foods", upi_id="xyz@okaxis", upi_merchant_name="A & B")
+    path = f"/api/balances/{payee}/upi"
+    assert retailer.get(path).status_code == 404
+    assert retailer.get(f"/api/balances/{shop.supplier_id}/upi").status_code == 404
+    connect(retailer, payee)
+    before = retailer.get("/api/balances").json
+    from tests.test_query_counts import statements
+    with statements(app) as sent:
+        response = retailer.get(path)
+    assert len([sql for sql in sent if "supplier_directory" in sql or "retailer_upi_payees" in sql]) == 1
+    assert response.status_code == 200
+    assert "no-store" in response.headers["Cache-Control"]
+    assert response.json["upiId"] == "xyz@okaxis"
+    assert response.json["merchantName"] == "A & B"
+    assert base64.b64decode(response.json["qrPng"]).startswith(b"\x89PNG")
+    assert links == ["upi://pay?pa=xyz%40okaxis&pn=A%20%26%20B&cu=INR"]
+    assert retailer.get("/api/balances").json == before
+    assert "upiId" not in before[0]

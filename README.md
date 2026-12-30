@@ -41,6 +41,10 @@ The database enforces these limits through the grants in `sql/02_supplier_access
 
 ### Balances
 
+The **Make Payment** and **Make Invoice Payment** actions request `GET /api/balances/<supplierId>/upi`. The response contains `upiId`, `merchantName` and a base64 PNG in `qrPng`. The service returns 404 for a missing connection or unavailable payee. The QR leaves the amount open and uses INR. This read-only request never posts a payment or allocates an invoice.
+
+Deploy the updated Supplier service shared views with `flask --app wsgi db upgrade` in Supplier-Service (revision 0050 or later) before starting the updated Retailer service. The new `public.retailer_upi_payees` view limits payee details to supplier connections. Install the updated Retailer requirements for local QR generation.
+
 `GET /api/balances` and `GET /api/balances/<supplierId>` (`balances/`) show the retailer what it owes each supplier, as the supplier's ledger says: the Retailer Portal's **Balances** page. Read only: suppliers record payments in their portal.
 
 - **Where it comes from:** the view `public.retailer_ledger`, which the supplier service keeps (`supplier_service/retailers/shared_views.py`, with the same statement in `sql/02_supplier_access.sql`). One row per line, so every query filters by the retailer's id: the entries the supplier recorded in an account linked to this retailer (`OpeningBalance`, `OfflineOrder`, `Payment`; voided ones aren't in the view, nor are offline accounts until the supplier links them), and the retailer's sent invoices as `OnlineOrder` (not drafts, and not offline invoices, which count through their entry). The supplier's notes and void reasons aren't in the view.
@@ -112,6 +116,7 @@ The Retailer Portal's **Notifications** page, and the Windows notifications the 
   | `kind` | Each one is | `createdAt` | `title` | `message` |
   |---|---|---|---|---|
   | `invoice_received` | an invoice a supplier sent the retailer: the invoices the Invoices list shows (this retailer's, not a draft or a cancelled one), less those of orders placed before onboarding (`ledger_account_id` set: they arrive settled) | `invoices.invoice_date`, set when the supplier sends it | `New invoice INV-…` | `Lavanya Traders sent an invoice for ORD-000123, ₹11,800.00. Check it and accept it on Invoices.` (the grand total) |
+  | `payment_due` | A connected supplier enabled reminders and a positive balance remains after 30, 60, 90 or 180 days from the last payment or first unpaid charge. Supplier migration 0049 provides `public.retailer_payment_terms`. | Start of the due business day or the later activation, connection or recording time | `Payment due to Lavanya Traders` | The outstanding amount and due date. Opens Balances. |
   | `order_rejected` | an order of the retailer's that a supplier rejected (`Supplier Reject`) | `orders.rejected_at` (supplier migration 0037), else `updated_at` | `Order ORD-000123 rejected` | `Lavanya Traders rejected your order: Out of stock.` with the supplier's reason (no full stop added when it ends in `.`, `!` or `?`), or `Lavanya Traders rejected your order.` without one |
 
   - `items` are the newest 50 newer than the cleared marker (all of them while it is NULL), newest first; `unreadCount` counts every one newer than the read marker, not only the 50. Once anything has been cleared the read marker is never before the cleared marker, so the count never includes a cleared one.
@@ -271,7 +276,7 @@ The GodaamPe Privacy Policy (§6.2) promises that a signed-in user can delete th
 
 ## Supplier schema assumptions
 
-`supplier_tables.py` lists exactly the columns this service uses, and the three views in `sql/02_supplier_access.sql` are the only way it reads suppliers, products and the ledger. If the supplier service changes these tables, update both and re-run the script (it is safe to re-run, but a view whose columns change needs `DROP VIEW` first).
+`supplier_tables.py` lists exactly the columns this service uses, and the views in `sql/02_supplier_access.sql` are the only way it reads suppliers, products and the ledger. If the supplier service changes these tables, update both and re-run the script (it is safe to re-run, but a view whose columns change needs `DROP VIEW` first).
 
 - **Order numbers** must be unique per supplier. This service numbers its orders `ORD-000001`, and the supplier's seed data uses `ORD-YYYYMM-NNNN`, so they cannot collide today.
 - **Retailer ids:** the supplier's `retailer_id` columns hold `retailer.retailers.id`. The supplier service's own `seed.py` invents retailer ids, which would clash with real retailers; don't seed a database that has real retailers.

@@ -59,6 +59,9 @@ suppliers = Table(
     Column("country", String(120), nullable=False),
     Column("postal_code", String(30), nullable=False),
     Column("gst_number", String(50)),
+    Column("trading_currency", String(3), server_default="INR"),
+    Column("upi_id", String(129)),
+    Column("upi_merchant_name", String(30)),
     Column("is_active", Boolean, nullable=False),
     # NULL while the supplier's registration waits for its email to be verified; the directory view hides it then.
     Column("email_verified_at", DateTime),
@@ -178,6 +181,8 @@ ledger_accounts = Table(
     Column("id", Integer, primary_key=True),
     Column("supplier_id", Integer, ForeignKey("supplier.suppliers.id"), nullable=False),
     Column("retailer_id", Integer),
+    Column("payment_reminder_days", Integer, nullable=False, server_default="0"),
+    Column("payment_reminder_since", DateTime(timezone=True)),
     Column("name", String(120)),
     *_audit_columns(),
 )
@@ -324,7 +329,7 @@ class SupplierPortal:
 
     def add_supplier(
         self, code, name, *, active=True, verified=True, email=None, phone="+91 20 5555 0100", city="Pune", gst_number="27AABCA1234B1Z2",
-        groups=("Standard",),
+        groups=("Standard",), upi_id=None, upi_merchant_name=None,
     ) -> int:
         """Adds a supplier with one active price group per name in groups (the first is the default).
 
@@ -342,6 +347,8 @@ class SupplierPortal:
             country="India",
             postal_code="411001",
             gst_number=gst_number,
+            upi_id=upi_id,
+            upi_merchant_name=upi_merchant_name,
             is_active=active,
             email_verified_at=_now() if verified else None,
         )
