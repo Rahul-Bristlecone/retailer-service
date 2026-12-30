@@ -121,6 +121,7 @@ def delete_account(retailer_id: int) -> None:
             logo=None,
             logo_content_type=None,
             email_verified_at=None,
+            billing_started_at=None,
             privacy_policy_version=None,
             privacy_policy_accepted_at=None,
             marketing_opt_in=False,

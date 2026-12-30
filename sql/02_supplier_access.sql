@@ -34,7 +34,8 @@ SELECT s.id           AS supplier_id,
        s.state        AS state,
        s.postal_code  AS postal_code,
        s.country      AS country,
-       s.gst_number   AS gst_number
+       s.gst_number   AS gst_number,
+       s.trading_currency AS trading_currency
 FROM supplier.suppliers s
 WHERE s.email_verified_at IS NOT NULL;
 
@@ -123,7 +124,19 @@ FROM supplier.invoices i
 JOIN supplier.orders o ON o.id = i.order_id
 WHERE i.retailer_id IS NOT NULL AND i.ledger_account_id IS NULL AND i.status <> 'Draft';
 
-GRANT SELECT ON public.retailer_supplier_directory, public.retailer_products, public.retailer_ledger TO retailer_svc;
+CREATE OR REPLACE VIEW public.retailer_payment_terms AS
+SELECT retailer_id, supplier_id, payment_reminder_days, payment_reminder_since
+FROM supplier.ledger_accounts
+WHERE retailer_id IS NOT NULL AND payment_reminder_days > 0;
+
+CREATE OR REPLACE VIEW public.retailer_upi_payees AS
+SELECT sc.retailer_id, sc.supplier_id, s.upi_id, s.upi_merchant_name
+FROM retailer.supplier_connections sc
+JOIN supplier.suppliers s ON s.id = sc.supplier_id
+WHERE s.deleted_at IS NULL AND s.is_active AND s.email_verified_at IS NOT NULL
+  AND s.upi_id IS NOT NULL AND s.upi_merchant_name IS NOT NULL;
+
+GRANT SELECT ON public.retailer_supplier_directory, public.retailer_products, public.retailer_upi_payees, public.retailer_ledger, public.retailer_payment_terms TO retailer_svc;
 
 -- Orders: the retailer service places orders and cancels Pending ones.
 GRANT SELECT, INSERT ON supplier.orders, supplier.order_items TO retailer_svc;

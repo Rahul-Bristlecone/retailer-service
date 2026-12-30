@@ -14,6 +14,12 @@ def list_balances():
     return service.list_balances(current_user.id)
 
 
+@bp.get("/api/balances/<supplier_id>/upi")
+@jwt_required()
+def payment_qr(supplier_id):
+    return service.payment_qr(current_user.id, supplier_id), 200, {"Cache-Control": "no-store"}
+
+
 @bp.get("/api/balances/<supplier_id>")
 @jwt_required()
 def get_statement(supplier_id):

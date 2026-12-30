@@ -26,6 +26,7 @@ class Retailer(BaseModel):
     logo_content_type = db.Column(db.String(20), nullable=True)
     # When the retailer proved they own the email address with an emailed code. NULL while the registration is
     # pending: sign-in is refused until then. Accounts from before migration 0005 count as verified.
+    billing_started_at = db.Column(db.DateTime(timezone=True), nullable=True)
     email_verified_at = db.Column(db.DateTime(timezone=True), nullable=True)
     # Consent given when registering (auth/validation.py read_consent): the version of the GodaamPe Privacy Policy the
     # person accepted, when, and whether they want promotional offers and new product launches. Registering again

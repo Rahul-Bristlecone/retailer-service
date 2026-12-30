@@ -7,10 +7,15 @@ supplier's Retailer Balances shows it. Voided entries aren't in the view. Days a
 (BUSINESS_TIMEZONE): an entry is on the day the supplier recorded it on, an online order on the day it was invoiced.
 """
 
+from base64 import b64encode
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal
 
+from io import BytesIO
+from urllib.parse import quote, urlencode
+
+import qrcode
 from flask import current_app
 from sqlalchemy import and_, func, select
 
@@ -19,7 +24,7 @@ from retailer_service.common.errors import ApiError
 from retailer_service.common.requests import parse_id
 from retailer_service.connections.models import SupplierConnection
 from retailer_service.extensions.database import db
-from retailer_service.supplier_tables import ledger, supplier_directory
+from retailer_service.supplier_tables import ledger, supplier_directory, upi_payees
 
 ZERO = Decimal("0.00")
 OPENING_BALANCE, OFFLINE_ORDER, ONLINE_ORDER, PAYMENT = "OpeningBalance", "OfflineOrder", "OnlineOrder", "Payment"
@@ -40,17 +45,43 @@ def _day(line) -> date:
     return as_utc(line.invoiced_at).astimezone(current_app.config["BUSINESS_TIMEZONE"]).date()
 
 
-def _suppliers(retailer_id: int, supplier_id: int | None = None):
+def _connected_suppliers(retailer_id: int):
     """The suppliers the retailer is connected to, by name. Blocked connections too: a blocked retailer still owes."""
-    query = (
+    return (
         select(supplier_directory.c.supplier_id, supplier_directory.c.supplier_name, supplier_directory.c.supplier_code)
         .join(SupplierConnection, SupplierConnection.supplier_id == supplier_directory.c.supplier_id)
         .where(SupplierConnection.retailer_id == retailer_id)
-        .order_by(supplier_directory.c.supplier_name, supplier_directory.c.supplier_id)
+    )
+
+
+def _suppliers(retailer_id: int, supplier_id: int | None = None):
+    query = _connected_suppliers(retailer_id).order_by(
+        supplier_directory.c.supplier_name, supplier_directory.c.supplier_id
     )
     if supplier_id is not None:
         query = query.where(supplier_directory.c.supplier_id == supplier_id)
     return db.session.execute(query).all()
+
+
+def payment_qr(retailer_id: int, supplier_id_text: str) -> dict:
+    """Fetch the current payee on demand. Never turn a historical statement total into an amount due."""
+    supplier_id = parse_id(supplier_id_text)
+    payee = db.session.execute(
+        _connected_suppliers(retailer_id)
+        .outerjoin(upi_payees, and_(upi_payees.c.retailer_id == SupplierConnection.retailer_id,
+                                    upi_payees.c.supplier_id == SupplierConnection.supplier_id))
+        .with_only_columns(upi_payees.c.upi_id, upi_payees.c.upi_merchant_name, maintain_column_froms=True)
+        .where(supplier_directory.c.supplier_id == supplier_id)
+    ).one_or_none() if supplier_id else None
+    if payee is None:
+        raise ApiError(404, "Supplier not found", "You are not connected to this supplier.")
+    if not payee.upi_id:
+        raise ApiError(404, "UPI unavailable", "This supplier has no UPI QR available. Contact the supplier.")
+    params = {"pa": payee.upi_id, "pn": payee.upi_merchant_name, "cu": "INR"}
+    png = BytesIO()
+    qrcode.make("upi://pay?" + urlencode(params, quote_via=quote), box_size=8, border=4).save(png, format="PNG")
+    return {"upiId": payee.upi_id, "merchantName": payee.upi_merchant_name,
+            "qrPng": b64encode(png.getvalue()).decode("ascii")}
 
 
 def _last_payments(retailer_id: int) -> dict[int, tuple[date, Decimal]]:

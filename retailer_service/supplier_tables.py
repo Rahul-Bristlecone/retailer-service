@@ -36,6 +36,15 @@ inventory = Table(
 
 # Views. Retailers see suppliers, products and their ledgers only through these.
 
+upi_payees = Table(
+    "retailer_upi_payees",
+    views_metadata,
+    Column("retailer_id", Integer, primary_key=True),
+    Column("supplier_id", Integer, primary_key=True),
+    Column("upi_id", String),
+    Column("upi_merchant_name", String),
+)
+
 supplier_directory = Table(
     "retailer_supplier_directory",
     views_metadata,
@@ -74,6 +83,15 @@ products = Table(
     Column("image_filename", String),
     # False when the product or its category is inactive, or the retailer's connection is not Active.
     Column("is_active", Boolean),
+)
+
+payment_terms = Table(
+    "retailer_payment_terms",
+    views_metadata,
+    Column("retailer_id", Integer),
+    Column("supplier_id", Integer),
+    Column("payment_reminder_days", Integer),
+    Column("payment_reminder_since", DateTime(timezone=True)),
 )
 
 # What the retailer owes each supplier, line by line, as the supplier's ledger counts it: the entries the supplier
